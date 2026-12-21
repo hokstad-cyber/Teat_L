@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LykkeTall browser regression checks</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem; }
+    #results { white-space: pre-wrap; }
+    iframe { position: absolute; inset-block-start: 0; inset-inline-start: 0; z-index: -1; opacity: 0; pointer-events: none; width: 1024px; height: 768px; }
+  </style>
+</head>
+<body>
+  <h1>Browser regression checks</h1>
+  <pre id="results" role="status">Running…</pre>
+  <iframe title="Application under test"></iframe>
+  <script>
+    "use strict";
+    const output = document.getElementById("results");
+    const frame = document.querySelector("iframe");
+    const storageKey = "lykketall.v1";
+    const previousState = localStorage.getItem(storageKey);
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const check = (name, condition) => {
+      if (!condition) throw new Error(`FAIL: ${name}`);
+      output.textContent += `\nPASS: ${name}`;
+    };
+    const reloadApp = () => new Promise((resolve, reject) => {
+      frame.onload = resolve;
+      frame.onerror = reject;
+      frame.src = `../index.html?browser-check=${Date.now()}`;
+    });
+
+    async function run() {
+      output.textContent = "Running…";
+      localStorage.removeItem(storageKey);
+      await reloadApp();
+      await wait(100);
+      let doc = frame.contentDocument;
+      const $ = (selector) => doc.querySelector(selector);
+      const change = (el) => el.dispatchEvent(new Event("change", { bubbles: true }));
+      const input = (el) => el.dispatchEvent(new Event("input", { bubbles: true }));
+      const generate = () => $("#btn-generate").click();
+
+      check("fresh install starts in English", $("#language-select").value === "en" && doc.documentElement.lang === "en");
+      check("new fields are not marked invalid on load", !doc.querySelector('[aria-invalid="true"]'));
+      check("readiness is visible before generation", $("#readiness-items").children.length >= 3);
+      check("missing history offers fetch and paste/import actions",
+        !!$('[data-readiness-action="fetch"]') && !!$('[data-readiness-action="import"]'));
+      $("#auto-update").checked = false;
+      change($("#auto-update"));
+
+      const reuseToggle = $("#reuse-enabled");
+      reuseToggle.checked = true;
+      change(reuseToggle);
+      check("missing last draw is disclosed with an edit action",
+        $('[data-readiness-action="edit-last"]') !== null &&
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "inactive" && item.textContent.includes("Last-draw reuse")));
+      reuseToggle.checked = false;
+      change(reuseToggle);
+      const overdueToggle = $("#bias-overdue");
+      overdueToggle.checked = true;
+      change(overdueToggle);
+      check("history weighting without history is visibly inactive",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "inactive" && item.textContent.includes("History-based weighting")));
+      overdueToggle.checked = false;
+      change(overdueToggle);
+
+      const historyPanel = doc.querySelector('details[data-panel="history"]');
+      historyPanel.open = true;
+      const historyPaste = $("#history-paste");
+      historyPaste.value = "2026-12-20 1 2 3 4 5 + 6";
+      $("#history-parse").click();
+      check("sparse history is disclosed for history exclusions",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "limited" &&
+          item.textContent.includes("History exclusions") && item.textContent.includes("sample is sparse")));
+      overdueToggle.checked = true;
+      change(overdueToggle);
+      check("sparse history is disclosed separately for frequency weighting",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "limited" && item.textContent.includes("History-based weighting")));
+      reuseToggle.checked = true;
+      change(reuseToggle);
+      check("last-draw reuse becomes ready when a latest draw is available",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "ready" && item.textContent.includes("Last-draw reuse")));
+
+      const moreDraws = [];
+      for (let i = 1; i < 69; i++) {
+        const date = new Date(Date.now() - (i + 1) * 86400000).toISOString().slice(0, 10);
+        const mains = Array.from({ length: 5 }, (_, j) => ((i + j) % 69) + 1);
+        moreDraws.push(`${date} ${mains.join(" ")} + ${(i % 26) + 1}`);
+      }
+      historyPaste.value = moreDraws.join("\n");
+      $("#history-parse").click();
+      check("history-based weighting becomes ready with its larger comparison set",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "ready" && item.textContent.includes("History-based weighting")));
+      $("#history-demo").click();
+      check("synthetic history is marked as limited data",
+        Array.from($("#readiness-items").children).some((item) => item.dataset.state === "limited" && item.textContent.includes("History exclusions")));
+      historyPanel.open = false;
+
+      doc.querySelector('details[data-panel="yours"]').open = true;
+      const excludedToggle = $("#crit-exclude");
+      const excludeInput = $("#crit-exclude-list");
+      excludedToggle.checked = true;
+      change(excludedToggle);
+      excludeInput.value = "13abc, 70, 7, 7";
+      excludeInput.focus();
+      input(excludeInput);
+      check("typing does not announce or reveal field errors", excludeInput.getAttribute("aria-invalid") !== "true" &&
+        $("#crit-exclude-list-error") === null);
+      $("#row-count").focus();
+      excludeInput.dispatchEvent(new FocusEvent("blur"));
+      check("blur validates without stealing keyboard focus",
+        $("#crit-exclude-list-error") && !$("#crit-exclude-list-error").hidden &&
+        excludeInput.getAttribute("aria-invalid") === "true" && doc.activeElement === $("#row-count"));
+      excludeInput.focus();
+      input(excludeInput);
+      generate();
+      const error = $("#crit-exclude-list-error");
+      check("Generate shows malformed, duplicate, and range errors", !!error && !error.hidden &&
+        error.textContent.includes("13abc") && error.textContent.includes("70") && error.textContent.includes("7"));
+      check("visible list error is linked accessibly and receives focus",
+        excludeInput.getAttribute("aria-invalid") === "true" &&
+        excludeInput.getAttribute("aria-describedby").includes(error.id) &&
+        doc.activeElement === excludeInput);
+      check("invalid settings block generation", doc.querySelectorAll(".ticket").length === 0);
+
+      excludeInput.value = "7 8";
+      input(excludeInput);
+      check("editing clears the visible error and aria-invalid", error.hidden &&
+        excludeInput.getAttribute("aria-invalid") === null);
+      generate();
+      await wait(100);
+      check("corrected settings allow generation", doc.querySelectorAll(".ticket").length > 0);
+
+      const requiredToggle = $("#crit-require");
+      const requiredInput = $("#crit-require-list");
+      requiredToggle.checked = true;
+      change(requiredToggle);
+      requiredInput.value = "";
+      generate();
+      check("enabled empty required list blocks generation", requiredInput.getAttribute("aria-invalid") === "true");
+      requiredToggle.checked = false;
+      change(requiredToggle);
+
+      const zonesToggle = $("#crit-zonesused");
+      const zoneMin = $("#crit-zonesused-min");
+      const zoneMax = $("#crit-zonesused-max");
+      zonesToggle.checked = true;
+      change(zonesToggle);
+      zoneMin.value = "4";
+      zoneMax.value = "2";
+      input(zoneMin);
+      input(zoneMax);
+      generate();
+      check("reversed numeric bounds stay visible and are not swapped",
+        zoneMin.value === "4" && zoneMax.value === "2" &&
+        zoneMin.getAttribute("aria-invalid") === "true" &&
+        zoneMax.getAttribute("aria-invalid") === "true" &&
+        $("#zones-hint").textContent.includes("4 to 2"));
+      zonesToggle.checked = false;
+      change(zonesToggle);
+      zoneMin.value = "1";
+      zoneMax.value = "3";
+      input(zoneMin);
+      input(zoneMax);
+
+      const reuseMax = $("#reuse-max");
+      reuseMax.value = "6";
+      input(reuseMax);
+      $("#lottery-select").value = "powerball";
+      change($("#lottery-select"));
+      check("lottery switching preserves reuse bounds outside the new pick count", reuseMax.value === "6");
+      generate();
+      check("reuse bound is reported against the active lottery without clamping",
+        reuseMax.value === "6" && reuseMax.getAttribute("aria-invalid") === "true");
+      $("#lottery-select").value = "lotto";
+      change($("#lottery-select"));
+      check("valid reuse bound is restored without rewriting the value",
+        reuseMax.value === "6" && reuseMax.getAttribute("aria-invalid") !== "true");
+
+      excludeInput.value = "69";
+      input(excludeInput);
+      $("#lottery-select").value = "lotto";
+      change($("#lottery-select"));
+      check("lottery switching preserves entered list text", excludeInput.value === "69");
+      generate();
+      check("lottery-specific number range is validated after switching",
+        excludeInput.getAttribute("aria-invalid") === "true" && $("#crit-exclude-list-error").textContent.includes("34"));
+      excludeInput.value = Array.from({ length: 28 }, (_, i) => i + 1).join(", ");
+      input(excludeInput);
+      generate();
+      check("too many exclusions are blocked before generation",
+        $("#crit-exclude-list-error").textContent.includes("fewer than 7 available"));
+      excludedToggle.checked = false;
+      change(excludedToggle);
+      excludeInput.value = "not a number";
+      input(excludeInput);
+      generate();
+      check("invalid disabled criteria do not block generation",
+        excludeInput.getAttribute("aria-invalid") !== "true" && doc.querySelectorAll(".ticket").length > 0);
+
+      excludedToggle.checked = true;
+      change(excludedToggle);
+      requiredToggle.checked = true;
+      change(requiredToggle);
+      excludeInput.value = "7";
+      requiredInput.value = "7";
+      input(excludeInput);
+      input(requiredInput);
+      generate();
+      check("required/excluded conflicts are reported at both fields",
+        excludeInput.getAttribute("aria-invalid") === "true" && requiredInput.getAttribute("aria-invalid") === "true");
+
+      excludedToggle.checked = false;
+      requiredToggle.checked = false;
+      change(excludedToggle);
+      change(requiredToggle);
+      input(excludeInput);
+      input(requiredInput);
+
+      const language = $("#language-select");
+      excludedToggle.checked = true;
+      change(excludedToggle);
+      excludeInput.value = "13abc";
+      input(excludeInput);
+      const localeChecks = [
+        ["zh-Hans", "生成前检查", "不是整数"],
+        ["hi", "बनाने से पहले", "पूर्ण संख्या नहीं है"],
+        ["es", "Antes de generar", "no es un número entero"],
+        ["ar", "قبل الإنشاء", "ليس عددًا صحيحًا"],
+        ["fr", "Avant de générer", "n’est pas un entier"],
+        ["nb", "Før generering", "er ikke et heltall"]
+      ];
+      for (const [code, title, errorText] of localeChecks) {
+        language.value = code;
+        change(language);
+        generate();
+        const localizedError = $("#crit-exclude-list-error");
+        check(`${code} readiness and validation are localized`,
+          $("#readiness-title").textContent === title && localizedError.textContent.includes(errorText) &&
+          !$("#readiness-items").textContent.includes("Inactive"));
+      }
+      language.value = "ar";
+      change(language);
+      generate();
+      const arabicError = $("#crit-exclude-list-error");
+      check("Arabic readiness and validation use RTL and the shared announcer",
+        doc.documentElement.dir === "rtl" && !arabicError.hasAttribute("aria-live") &&
+        !!$("#sr-announcer") && $("#sr-announcer").getAttribute("aria-live") === "polite");
+      check("RTL error styling uses logical spacing", getComputedStyle(arabicError).paddingInlineStart !== "0px");
+      excludedToggle.checked = false;
+      change(excludedToggle);
+      excludeInput.value = "7";
+      input(excludeInput);
+      language.value = "fr";
+      change(language);
+      check("selected language is persisted", JSON.parse(localStorage.getItem(storageKey)).language === "fr");
+
+      await reloadApp();
+      doc = frame.contentDocument;
+      check("returning user language preference is retained",
+        doc.querySelector("#language-select").value === "fr" && doc.documentElement.lang === "fr");
+
+      output.textContent += "\nAll browser checks passed.";
+    }
+
+    run().catch((error) => {
+      output.textContent += `\n${error.stack || error.message}`;
+      output.dataset.failed = "true";
+    }).finally(() => {
+      if (previousState === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previousState);
+    });
+  </script>
+</body>
+</html>

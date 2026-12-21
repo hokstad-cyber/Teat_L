@@ -8,11 +8,18 @@ with configurable selection criteria and history-aware exclusions.
 
 ## Running
 
-No build step and no dependencies. Either:
+No build step or npm dependencies are needed. You can:
 
 - open `index.html` directly in a browser, or
-- serve the folder statically, e.g. `python3 -m http.server 8000` and visit
-  `http://localhost:8000`.
+- serve the folder over HTTP, e.g. `python3 -m http.server 8000` and visit
+  `http://localhost:8000`, or
+- on Windows, run `.\tools\serve_https.ps1` in PowerShell and visit
+  `https://localhost:8444`.
+
+The HTTPS launcher uses Node.js and PowerShell's built-in certificate tools. On first
+run it creates a localhost-only development certificate and trusts it in the current
+Windows user's certificate store; no administrator access is required. Stop the server
+with Ctrl+C. Port 8443 is not used by this app.
 
 ## Features
 
@@ -102,6 +109,23 @@ The criteria are grouped into clearly labelled panels — **Number balance**, **
 anti-patterns**, **Smart weighting**, **Your numbers** and **Historical draws** — each a
 toggle plus its own settings.
 
+Enabled number lists accept commas, semicolons, or whitespace. Invalid, duplicate,
+out-of-range, empty, or conflicting entries and invalid numeric bounds are shown
+beside their controls after blur or a Generate attempt; correcting an entry clears
+its error, and invalid active settings block generation. A pre-generation readiness
+summary explains when history exclusions, history-based weighting, or last-draw reuse
+are ready, limited, inactive, or in conflict, with recovery actions for missing data.
+History exclusions can run with one prior draw but remain marked limited below one
+row's worth of records (`mainPick`); frequency weighting still runs on smaller samples
+but stays limited until there are `mainMax` draws. Known partial coverage and synthetic
+demo results remain limited at any count.
+
+No additional filter is added at this point: required/excluded numbers, number-zone
+balance, batch-overlap limits, presets, and the rule breakdown already cover the
+identified per-row controls. The code review did not establish a distinct user need
+for custom group quotas or coupon-wide coverage, so those remain deferred rather
+than adding overlapping options.
+
 The two sliders are sampling *biases* rather than filters: they use weighted
 sampling without replacement, so boosted numbers become more likely to be
 suggested while every valid row remains possible. Both need loaded history, and
@@ -152,6 +176,9 @@ and on small screens the results come before the settings.
   *k*-combinations for O(1) lookups.
 - The logic (`js/util.js`, `js/history.js`, `js/generator.js`, `js/lotteries.js`) is
   DOM-free and unit-tested: `node test/run-tests.js`.
+- Browser checks for validation timing, focus/ARIA feedback, lottery-specific bounds,
+  readiness, RTL, and language persistence are in `test/browser-checks.html`; serve
+  the repository root and open `/test/browser-checks.html` to run them.
 - The same sampler drives generation, single-row rerolls, locked rows and the strictness
   gauge, so the gauge reflects exactly what the generator will do.
 - A UX review with the prioritised backlog behind these features is in

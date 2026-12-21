@@ -1,6 +1,50 @@
 /* Generic helpers: cryptographic RNG, sampling, combinations. No DOM access. */
 "use strict";
 
+/**
+ * Parse the documented number-list separators without extracting fragments from
+ * malformed text. Invalid entries are retained in the result for field feedback.
+ */
+function parseNumberList(text, max) {
+  const source = String(text == null ? "" : text).trim();
+  if (!source) return { numbers: [], malformed: [], duplicates: [], outOfRange: [], empty: true };
+
+  const tokens = source.split(/[,;\s]+/).filter(Boolean);
+  if (!tokens.length) return { numbers: [], malformed: [], duplicates: [], outOfRange: [], empty: true };
+  const numbers = [];
+  const malformed = [];
+  const duplicates = [];
+  const outOfRange = [];
+  const seen = new Set();
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) {
+      malformed.push(token);
+      continue;
+    }
+    const number = Number(token);
+    const duplicate = seen.has(number);
+    if (duplicate) duplicates.push(number);
+    else seen.add(number);
+    if (number < 1 || number > max) {
+      if (!duplicate) outOfRange.push(number);
+      continue;
+    }
+    if (!duplicate) numbers.push(number);
+  }
+  return { numbers, malformed, duplicates, outOfRange, empty: false };
+}
+
+/** Validate an integer text field without coercing empty or fractional input. */
+function validateIntegerInput(value, min, max) {
+  const text = String(value == null ? "" : value).trim();
+  if (!text) return "empty";
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return "integer";
+  const number = Number(text);
+  if (!Number.isSafeInteger(number)) return "integer";
+  if (number < min || number > max) return "range";
+  return null;
+}
+
 /** Unbiased random integer in [0, maxExclusive) using crypto when available. */
 function randInt(maxExclusive) {
   if (maxExclusive <= 0) throw new Error("randInt: maxExclusive must be > 0");

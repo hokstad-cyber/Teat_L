@@ -27,27 +27,53 @@ function assert(cond, name) {
 // Top-level const/function bindings live in the context's lexical scope,
 // not on the sandbox object — pull them out by evaluating an expression.
 const {
-  LOTTERIES, sampleDistinct, combinationKeys, longestConsecutiveRun, sumOf, countOdd,
+  LOTTERIES, DEFAULT_LOTTERY_ID, LOTTERY_CATALOG_ORDER, parseNumberList, validateIntegerInput, sampleDistinct, combinationKeys, longestConsecutiveRun, sumOf, countOdd,
   overlapCount, parseDrawsText, parseDraws, filterDrawsByYears, buildHistoryIndex,
   dedupeDraws, generateTickets, buildResultsCsv, longestParityRun, longestArithmeticProgression,
   maxSameLastDigit, maxSharedDivisor, zoneOfNumber, weightedSampleDistinct,
   drawsSinceLastSeen, softRuleFailures, estimatePassRate,
   isoWeekOf, isoWeekStart, isoWeeksInYear, coverageByWeek, parseNorskTippingV2, parseHeaderCsv,
+  parseSocrataDraws,
   mergeDrawsByDate, windowsNewestFirst, expectedDrawsInWeek, isoDateKey, drawsExpectedBetween,
+  parseDateFromText, sourceHistoryRange,
   estimateSpace, jackpotCombinations, binomial, ruleBreakdown, ruleCatalog, historicalImpact, diagnoseRejections, ruleStrictness, overlapAcceptance, halfWeights, expectedLowCount, deriveBestGuess, smallestCovering
 } = vm.runInContext(
-  `({ LOTTERIES, sampleDistinct, combinationKeys, longestConsecutiveRun, sumOf, countOdd,
+  `({ LOTTERIES, DEFAULT_LOTTERY_ID, LOTTERY_CATALOG_ORDER, parseNumberList, validateIntegerInput, sampleDistinct, combinationKeys, longestConsecutiveRun, sumOf, countOdd,
       overlapCount, parseDrawsText, parseDraws, filterDrawsByYears, buildHistoryIndex,
       dedupeDraws, generateTickets, buildResultsCsv, longestParityRun, longestArithmeticProgression,
       maxSameLastDigit, maxSharedDivisor, zoneOfNumber, weightedSampleDistinct,
       drawsSinceLastSeen, softRuleFailures, estimatePassRate,
       isoWeekOf, isoWeekStart, isoWeeksInYear, coverageByWeek, parseNorskTippingV2, parseHeaderCsv,
+      parseSocrataDraws,
       mergeDrawsByDate, windowsNewestFirst, expectedDrawsInWeek, isoDateKey, drawsExpectedBetween,
+      parseDateFromText, sourceHistoryRange,
       estimateSpace, jackpotCombinations, binomial, ruleBreakdown, ruleCatalog, historicalImpact, diagnoseRejections, ruleStrictness, overlapAcceptance, halfWeights, expectedLowCount, deriveBestGuess, smallestCovering })`,
   context
 );
 
 /* ---- util ---- */
+{
+  const parsed = parseNumberList("1, 2; 34\n7", 34);
+  assert(parsed.numbers.join(",") === "1,2,34,7" && !parsed.malformed.length && !parsed.duplicates.length,
+    "number lists accept comma, semicolon, and whitespace separators");
+  const invalid = parseNumberList("13abc, 8, 8, 35, -2", 34);
+  assert(invalid.numbers.join(",") === "8" && invalid.malformed.join(",") === "13abc,-2",
+    "number lists reject malformed tokens instead of extracting digit fragments");
+  assert(invalid.duplicates.join(",") === "8" && invalid.outOfRange.join(",") === "35",
+    "number lists report duplicates and out-of-range values");
+  const repeatedOutOfRange = parseNumberList("99, 99", 34);
+  assert(repeatedOutOfRange.duplicates.join(",") === "99" && repeatedOutOfRange.outOfRange.join(",") === "99",
+    "number lists flag an out-of-range value that is also duplicated");
+  assert(parseNumberList("", 34).empty && parseNumberList(" , ; \n ", 34).empty,
+    "enabled number-list validation treats blank and separator-only input as empty");
+  assert(validateIntegerInput("", 0, 7) === "empty" && validateIntegerInput("1.5", 0, 7) === "integer",
+    "numeric validation rejects empty and fractional input");
+  assert(validateIntegerInput("2.0", 0, 7) === null && validateIntegerInput("1e2", 0, 7) === "range",
+    "numeric validation accepts integer-valued decimal syntax and checks exponent values against bounds");
+  assert(validateIntegerInput("8", 0, 7) === "range" && validateIntegerInput("7", 0, 7) === null,
+    "numeric validation reports range errors and accepts inclusive bounds");
+}
+
 const pool = Array.from({ length: 34 }, (_, i) => i + 1);
 for (let i = 0; i < 50; i++) {
   const s = sampleDistinct(pool, 7);
@@ -61,6 +87,8 @@ assert(longestConsecutiveRun([5, 9, 14]) === 1, "longestConsecutiveRun no run");
 assert(combinationKeys([1, 2, 3], 2).join(" ") === "1-2 1-3 2-3", "combinationKeys 3 choose 2");
 assert(combinationKeys([1, 2, 3, 4], 4).length === 1, "combinationKeys n choose n");
 assert(overlapCount([1, 2, 3], [3, 4, 5]) === 1, "overlapCount");
+
+const asyncTests = [];
 
 /* weighted sampling */
 {
@@ -104,6 +132,9 @@ assert(maxSharedDivisor([3, 6, 9, 14, 25]) === 3, "shared divisor: three multipl
 /* ---- history parsing ---- */
 const lotto = LOTTERIES.lotto;
 const euro = LOTTERIES.eurojackpot;
+assert(DEFAULT_LOTTERY_ID === "powerball", "Powerball is the default lottery");
+assert(LOTTERY_CATALOG_ORDER.length === 21, "catalog has 20 international lotteries plus Norsk Lotto");
+assert(new Set(LOTTERY_CATALOG_ORDER).size === LOTTERY_CATALOG_ORDER.length, "catalog ids are unique");
 
 const text = [
   "Dato,Tall",
@@ -120,6 +151,106 @@ assert(draws[1].mains.join(",") === "2,6,11,18,22,27,30", "parses ISO/CSV line")
 const euroDraws = parseDrawsText("14.06.2024 7 19 28 33 45 + 3 9", euro);
 assert(euroDraws.length === 1, "parses eurojackpot line");
 assert(euroDraws[0].stars.join(",") === "3,9", "parses star numbers");
+assert(!parseDateFromText("31.02.2024") && !parseDateFromText("2024-02-31"),
+  "date parser rejects impossible dates instead of normalizing them");
+assert(parseDateFromText("29.02.2024").date.getDate() === 29,
+  "date parser accepts valid leap-day dates");
+assert(parseDrawsText("31.02.2024 1 5 12 19 23 28 31", lotto).length === 0,
+  "text parser rejects draws with impossible dates");
+assert(parseDraws(JSON.stringify([{ date: "2024-02-31", mains: [1, 2, 3, 4, 5, 6, 7] }]), lotto).length === 0,
+  "JSON parser rejects impossible ISO dates");
+assert(parseDraws(JSON.stringify([{ date: { day: 31, month: 2, year: 2024 }, mains: [1, 2, 3, 4, 5, 6, 7] }]), lotto).length === 0,
+  "JSON parser rejects impossible structured dates");
+
+{
+  const cfg = LOTTERIES.lotto6aus49;
+  const draw = parseDrawsText("2024-06-15 1 8 15 22 33 49 + 0", cfg)[0];
+  assert(!!draw && draw.stars.join(",") === "0", "parses a secondary pool that includes zero");
+  assert(jackpotCombinations(cfg) === binomial(49, 6) * 10, "odds use the configured secondary pool size");
+}
+
+{
+  const powerball = parseSocrataDraws(
+    [{ draw_date: "2026-12-19T00:00:00.000", winning_numbers: "06 50 54 58 66 25" }],
+    LOTTERIES.powerball,
+    LOTTERIES.powerball.api.socrata
+  )[0];
+  assert(!!powerball && powerball.mains.join(",") === "6,50,54,58,66" && powerball.stars.join(",") === "25",
+    "Socrata Powerball combined-number row parsed");
+
+  const mega = parseSocrataDraws(
+    [{ draw_date: "2026-12-18T00:00:00.000", winning_numbers: "17 48 50 55 70", mega_ball: "13" }],
+    LOTTERIES.megamillions,
+    LOTTERIES.megamillions.api.socrata
+  )[0];
+  assert(!!mega && mega.mains.length === 5 && mega.stars.join(",") === "13",
+    "Socrata Mega Millions separate secondary field parsed");
+}
+
+{
+  const limited = sourceHistoryRange(euro, {
+    from: new Date(2012, 2, 23),
+    to: new Date(2024, 0, 1)
+  });
+  assert(limited.range && isoDateKey(limited.range.from) === "2022-03-25" &&
+    /before.*unavailable/i.test(limited.note),
+  "automatic sources clamp history to the verified current-format era and explain earlier unavailability");
+  assert(sourceHistoryRange(euro, {
+    from: new Date(2012, 2, 23),
+    to: new Date(2022, 2, 24)
+  }).range === null,
+  "automatic sources do not fetch ranges wholly before the current-format era");
+}
+
+asyncTests.push((async () => {
+  const cfg = {
+    api: {
+      v2: "https://example.test/preferred",
+      v2Alt: ["https://example.test/alternate"],
+      v2WindowDays: 90
+    }
+  };
+  const calls = [];
+  let preferredCalls = 0;
+  const originalFetchV2Window = vm.runInContext("fetchV2Window", context);
+  context.__mockFetchV2Window = async (base, win) => {
+    calls.push({ base, to: isoDateKey(win.to) });
+    if (base === cfg.api.v2) {
+      preferredCalls++;
+      return preferredCalls === 1
+        ? [{ date: new Date(2024, 3, 10), mains: [1, 2, 3, 4, 5], stars: [1, 2] }]
+        : [];
+    }
+    return [{ date: new Date(win.from), mains: [6, 7, 8, 9, 10], stars: [3, 4] }];
+  };
+  context.__originalFetchV2Window = originalFetchV2Window;
+  vm.runInContext("fetchV2Window = __mockFetchV2Window;", context);
+  try {
+    const fetchSource = vm.runInContext("(cfg, range, state, report) => sourceNtApiV2(cfg, range, state, report)", context);
+    const state = {
+      missing: new Set(Array.from({ length: 53 }, (_, i) => `2024-${i + 1}`)),
+      draws: [],
+      add(draws) { this.draws.push(...draws); }
+    };
+    const src = { errors: [], note: "", draws: 0, windows: 0 };
+    const report = {
+      start() { return src; },
+      finish() {},
+      progress() {}
+    };
+    await fetchSource(cfg, { from: new Date(2024, 0, 1), to: new Date(2024, 4, 1) }, state, report);
+    assert(calls.length === 3 && calls[0].base === cfg.api.v2 &&
+      calls[1].base === cfg.api.v2 && calls[2].base === cfg.api.v2Alt[0],
+    "crawler retries the alternate endpoint when the locked endpoint has no draws in a later window");
+    assert(state.draws.length === 2 && src.draws === 2,
+      "crawler retains draws from both endpoint variants across date windows");
+  } finally {
+    context.__originalFetchV2Window = originalFetchV2Window;
+    vm.runInContext("fetchV2Window = __originalFetchV2Window;", context);
+    delete context.__mockFetchV2Window;
+    delete context.__originalFetchV2Window;
+  }
+})());
 
 const json = JSON.stringify([
   { date: "2024-01-06", numbers: [1, 2, 3, 4, 5, 6, 7] },
@@ -198,7 +329,7 @@ function defaultCriteria(cfg) {
   };
 }
 
-for (const cfg of [lotto, euro]) {
+for (const cfg of LOTTERY_CATALOG_ORDER.map((id) => LOTTERIES[id])) {
   const history = buildHistoryIndex(draws, 4);
   const { tickets, warnings } = generateTickets(10, cfg, defaultCriteria(cfg), history);
   assert(tickets.length === 10, `${cfg.id}: generates 10 tickets (warnings: ${warnings.join("; ")})`);
@@ -206,7 +337,7 @@ for (const cfg of [lotto, euro]) {
     assert(t.mains.length === cfg.mainPick && new Set(t.mains).size === cfg.mainPick, `${cfg.id}: distinct mains`);
     assert(t.mains.every((n) => n >= 1 && n <= cfg.mainMax), `${cfg.id}: mains in range`);
     assert(t.stars.length === cfg.starPick, `${cfg.id}: star count`);
-    assert(t.stars.every((n) => n >= 1 && n <= cfg.starMax), `${cfg.id}: stars in range`);
+    assert(t.stars.every((n) => n >= (cfg.starMin === undefined ? 1 : cfg.starMin) && n <= cfg.starMax), `${cfg.id}: stars in range`);
     if (!t.relaxed) {
       assert(longestConsecutiveRun(t.mains) <= 2, `${cfg.id}: max run respected`);
       const odd = countOdd(t.mains);
@@ -475,13 +606,21 @@ for (const cfg of [lotto, euro]) {
   assert(expectedDrawsInWeek(euro, isoWeekStart(2022, 12)) === 1, "euro: W12 2022 expects one draw");
   assert(expectedDrawsInWeek(euro, isoWeekStart(2022, 13)) === 2, "euro: W13 2022 (Tue 29 Mar) expects two draws");
   assert(expectedDrawsInWeek(euro, isoWeekStart(2011, 10)) === 0, "euro: before launch expects none");
+  assert(expectedDrawsInWeek(LOTTERIES.powerball, isoWeekStart(2021, 33)) === 2,
+    "Powerball: Wednesday/Saturday schedule before 23 Aug 2021");
+  assert(expectedDrawsInWeek(LOTTERIES.powerball, isoWeekStart(2021, 34)) === 3,
+    "Powerball: Monday drawing included from 23 Aug 2021");
+  assert(LOTTERIES.powerball.automaticHistoryFrom === "2015-10-07" &&
+    LOTTERIES.megamillions.automaticHistoryFrom === "2025-04-08" &&
+    euro.automaticHistoryFrom === "2022-03-25",
+  "current-format history eras are explicit for automatic sources");
   assert(expectedDrawsInWeek(lotto, isoWeekStart(2024, 10)) === 1, "lotto: one draw per week");
   // Range starting on a Sunday: that week has no draw day left inside the range.
   assert(expectedDrawsInWeek(euro, isoWeekStart(2023, 44), new Date(2023, 10, 5)) === 0, "euro: week cut off by a Sunday range start expects none");
   assert(expectedDrawsInWeek(lotto, isoWeekStart(2024, 10), new Date(2024, 2, 8)) === 1, "lotto: range starting Friday still expects Saturday's draw");
   // Current week on a Wednesday: Tuesday's draw expected so far, Friday's not yet.
   assert(expectedDrawsInWeek(euro, isoWeekStart(2024, 10), null, new Date(2024, 2, 6)) === 1, "euro: only Tuesday counted up to Wednesday");
-  assert(expectedDrawsInWeek(lotto, isoWeekStart(2012, 12)) === 1 && expectedDrawsInWeek(euro, isoWeekStart(2012, 12)) === 1, "launch week: only draw days after launch");
+  assert(expectedDrawsInWeek(lotto, isoWeekStart(2012, 12)) === 1 && expectedDrawsInWeek(euro, isoWeekStart(2012, 12)) === 0, "launch/current-format week: only supported draw days are expected");
 }
 
 /* ---- coverage ---- */
@@ -508,6 +647,9 @@ for (const cfg of [lotto, euro]) {
   const ej = [{ date: new Date(2022, 3, 1), mains: [1, 2, 3, 4, 5], stars: [1, 2], source: "x" }];
   const c2 = coverageByWeek(ej, euro, new Date(2022, 2, 28), new Date(2022, 3, 3), null, new Date(2022, 3, 4));
   assert(c2.years[0].weeks[0].status === "partial", "coverage: one of two Eurojackpot draws is partial");
+  const unavailable = coverageByWeek([], euro, new Date(2022, 2, 14), new Date(2022, 2, 20), null, new Date(2022, 3, 4));
+  assert(unavailable.years[0].weeks[0].status === "unavailable" && unavailable.totals.unavailable === 1,
+    "coverage: pre-current-format weeks are reported as unavailable, not missing");
 }
 
 /* ---- Norsk Tipping v2 parser ---- */
@@ -792,5 +934,12 @@ for (const cfg of [lotto, euro]) {
   assert(w.length === 4 && isoDateKey(w[0].to) === "2024-12-31" && isoDateKey(w[0].from) === "2024-09-18" && isoDateKey(w[3].from) === "2024-01-01", "windows: newest first, clipped to range");
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+Promise.all(asyncTests).then(() => {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}).catch((error) => {
+  failed++;
+  console.error(error);
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(1);
+});

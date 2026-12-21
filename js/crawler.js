@@ -12,6 +12,7 @@
 
 const SOURCE_LABELS = {
   "nt-api-v2": "Norsk Tipping results API",
+  "ny-open-data": "New York Open Data",
   "bundled-csv": "Dataset shipped with the app",
   "thirdparty-csv": "Independent public dataset",
   "nt-api-legacy": "Norsk Tipping legacy API",
@@ -51,6 +52,26 @@ function describeError(e) {
   if (e.name === "AbortError") return "timed out";
   if (e.message === "Failed to fetch" || e.name === "TypeError") return "blocked by the browser (network or CORS)";
   return e.message || String(e);
+}
+
+function sourceHistoryRange(cfg, range, source) {
+  const boundaries = [cfg.automaticHistoryFrom, source && source.currentFormatFrom, source && source.availableFrom]
+    .map((value) => value && parseIsoDate(value))
+    .filter(Boolean)
+    .sort((a, b) => b - a);
+  const earliest = boundaries[0] || null;
+  const note = earliest && range.from < earliest
+    ? `Automatic history before ${isoDateKey(earliest)} is unavailable from this source; only results from that date onward are supported.`
+    : "";
+  if (earliest && range.to < earliest) return { range: null, note };
+  return {
+    range: earliest && range.from < earliest ? { from: earliest, to: range.to } : range,
+    note
+  };
+}
+
+function appendSourceNote(src, note) {
+  if (note && !src.note.includes(note)) src.note = [src.note, note].filter(Boolean).join(" ");
 }
 
 /** Windows of `days` from newest to oldest, within [from, to]. */
@@ -99,7 +120,13 @@ async function fetchV2Window(base, win, cfg) {
 
 async function sourceNtApiV2(cfg, range, state, report) {
   const src = report.start("nt-api-v2", "nt-api-v2");
-  const wins = windowsNewestFirst(range.from, range.to, cfg.api.v2WindowDays);
+  const sourceRange = sourceHistoryRange(cfg, range);
+  appendSourceNote(src, sourceRange.note);
+  if (!sourceRange.range) {
+    report.finish(src);
+    return;
+  }
+  const wins = windowsNewestFirst(sourceRange.range.from, sourceRange.range.to, cfg.api.v2WindowDays);
   // The game name differs per lottery (Eurojackpot is "eurojackpot all"), so
   // endpoint variants are tried in order until one returns draws, then kept.
   const variants = [cfg.api.v2].concat(cfg.api.v2Alt || []);
@@ -109,21 +136,26 @@ async function sourceNtApiV2(cfg, range, state, report) {
   for (const win of wins) {
     if (!windowHasMissing(win, state.missing)) continue; // already covered by earlier data
     report.progress(`Norsk Tipping API: ${isoDateKey(win.from)} → ${isoDateKey(win.to)} (${++calls} requests)`);
-    const order = locked >= 0 ? [locked] : variants.map((_, i) => i);
+    const order = locked >= 0 ? [locked].concat(variants.map((_, i) => i).filter((i) => i !== locked)) : variants.map((_, i) => i);
     let draws = null;
     let fatal = null;
     const attemptErrors = [];
-    for (const vi of order) {
+    for (let attempt = 0; attempt < order.length; attempt++) {
+      const vi = order[attempt];
       try {
-        const got = await fetchV2Window(variants[vi], win, cfg);
-        if (got.length === 0 && locked < 0 && vi < variants.length - 1) {
+        const got = (await fetchV2Window(variants[vi], win, cfg))
+          .filter((d) => d.date && d.date >= sourceRange.range.from && d.date <= sourceRange.range.to);
+        if (got.length === 0 && attempt < order.length - 1) {
           attemptErrors.push(`${variants[vi].split("/").pop()}: no draws`);
           continue; // try the next variant before concluding the window is empty
         }
         draws = got;
-        if (got.length && locked < 0) {
+        if (got.length) {
+          const previousLock = locked;
           locked = vi;
-          src.note = vi > 0 ? `used endpoint …/${decodeURIComponent(variants[vi].split("/").pop())}` : "";
+          if (previousLock !== vi) {
+            appendSourceNote(src, vi > 0 ? `used endpoint …/${decodeURIComponent(variants[vi].split("/").pop())}` : "");
+          }
         }
         break;
       } catch (e) {
@@ -133,7 +165,7 @@ async function sourceNtApiV2(cfg, range, state, report) {
     }
     if (fatal) {
       src.errors.push(`${isoDateKey(win.from)}…${isoDateKey(win.to)}: ${describeError(fatal)}`);
-      src.note = describeError(fatal);
+      appendSourceNote(src, describeError(fatal));
       break;
     }
     if (draws) {
@@ -142,14 +174,14 @@ async function sourceNtApiV2(cfg, range, state, report) {
       src.windows++;
       fails = 0;
       if (draws.length === 0 && win.to < new Date(range.to.getFullYear() - 1, 0, 1)) {
-        src.note = `no data before ${isoDateKey(win.to)} — the API's history seems to start later`;
+        appendSourceNote(src, `no data before ${isoDateKey(win.to)} — the API's history seems to start later`);
         break;
       }
     } else {
       fails++;
       src.errors.push(`${isoDateKey(win.from)}…${isoDateKey(win.to)}: ${attemptErrors.join(" · ")}`);
       if (fails >= API_MAX_CONSECUTIVE_FAILS) {
-        src.note = `gave up after ${fails} consecutive failures (${attemptErrors.join(" · ")})`;
+        appendSourceNote(src, `gave up after ${fails} consecutive failures (${attemptErrors.join(" · ")})`);
         break;
       }
     }
@@ -162,6 +194,12 @@ async function sourceNtApiV2(cfg, range, state, report) {
 
 async function sourceCsv(id, label, url, cfg, state, report) {
   const src = report.start(id, label);
+  const sourceRange = sourceHistoryRange(cfg, state.range);
+  appendSourceNote(src, sourceRange.note);
+  if (!sourceRange.range) {
+    report.finish(src);
+    return;
+  }
   if (!url) {
     src.status = "skipped";
     src.note = "no dataset configured for this lottery";
@@ -175,13 +213,76 @@ async function sourceCsv(id, label, url, cfg, state, report) {
     const text = await res.text();
     let draws = parseHeaderCsv(text, cfg, id);
     if (!draws.length) draws = parseDraws(text, cfg).map((d) => Object.assign(d, { source: id }));
-    draws = draws.filter((d) => d.date && d.date >= state.range.from && d.date <= state.range.to);
+    draws = draws.filter((d) => d.date && d.date >= sourceRange.range.from && d.date <= sourceRange.range.to);
     state.add(draws, id);
     src.draws += draws.length;
-    if (!draws.length) src.note = "no draws in the requested period";
+    if (!draws.length) appendSourceNote(src, "no draws in the requested period");
   } catch (e) {
     src.errors.push(describeError(e));
-    src.note = describeError(e);
+    appendSourceNote(src, describeError(e));
+  }
+  report.finish(src);
+}
+
+function parseSocrataDraws(rows, cfg, source) {
+  const draws = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const found = parseDateFromText(String(row.draw_date || "").slice(0, 10));
+    if (!found) continue;
+    const values = String(row[source.mainField] || "").match(/\d+/g) || [];
+    const mains = values.slice(0, cfg.mainPick).map(Number);
+    if (mains.length !== cfg.mainPick || new Set(mains).size !== cfg.mainPick ||
+        mains.some((n) => n < 1 || n > cfg.mainMax)) continue;
+    let stars = [];
+    if (cfg.starPick) {
+      const extra = source.combinedSecondary
+        ? values.slice(cfg.mainPick, cfg.mainPick + cfg.starPick)
+        : String(row[source.secondaryField] || "").match(/\d+/g) || [];
+      stars = extra.slice(0, cfg.starPick).map(Number);
+      const min = cfg.starMin === undefined ? 1 : cfg.starMin;
+      if (stars.length !== cfg.starPick || new Set(stars).size !== cfg.starPick ||
+          stars.some((n) => n < min || n > cfg.starMax)) continue;
+    }
+    draws.push({
+      date: found.date,
+      mains: mains.sort((a, b) => a - b),
+      stars: stars.sort((a, b) => a - b),
+      source: "ny-open-data"
+    });
+  }
+  return draws;
+}
+
+async function sourceSocrata(cfg, range, state, report) {
+  const source = cfg.api.socrata;
+  const src = report.start("ny-open-data", source.label || "New York Open Data");
+  const sourceRange = sourceHistoryRange(cfg, range, source);
+  appendSourceNote(src, sourceRange.note);
+  if (!sourceRange.range) {
+    report.finish(src);
+    return;
+  }
+  report.progress(`Loading ${source.label || "New York Open Data"}…`);
+  const params = new URLSearchParams({
+    "$where": `draw_date >= '${isoDateKey(sourceRange.range.from)}T00:00:00' AND draw_date <= '${isoDateKey(sourceRange.range.to)}T23:59:59'`,
+    "$limit": "50000",
+    "$order": "draw_date DESC"
+  });
+  const url = `https://data.ny.gov/resource/${encodeURIComponent(source.dataset)}.json?${params}`;
+  try {
+    const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows = await res.json();
+    if (!Array.isArray(rows)) throw new Error("unexpected response format");
+    const draws = parseSocrataDraws(rows, cfg, source)
+      .filter((d) => d.date && d.date >= sourceRange.range.from && d.date <= sourceRange.range.to);
+    state.add(draws, "ny-open-data");
+    src.draws += draws.length;
+    if (!draws.length) appendSourceNote(src, "No valid draws returned for the requested period.");
+  } catch (e) {
+    src.errors.push(describeError(e));
+    appendSourceNote(src, describeError(e));
   }
   report.finish(src);
 }
@@ -195,6 +296,12 @@ function extractLegacyDrawId(text) {
 
 async function sourceNtLegacy(cfg, state, report) {
   const src = report.start("nt-api-legacy", "nt-api-legacy");
+  const sourceRange = sourceHistoryRange(cfg, state.range);
+  appendSourceNote(src, sourceRange.note);
+  if (!sourceRange.range) {
+    report.finish(src);
+    return;
+  }
   if (!state.missing.size) {
     src.status = "skipped";
     src.note = "nothing left to fetch";
@@ -207,10 +314,14 @@ async function sourceNtLegacy(cfg, state, report) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const latestId = extractLegacyDrawId(text);
-    const latest = parseDraws(text, cfg).map((d) => Object.assign(d, { source: "nt-api-legacy" }));
-    if (!latestId || !latest.length) throw new Error("no recognisable draw in the response");
-    state.add(latest, "nt-api-legacy");
-    src.draws += latest.length;
+    const withinRange = (d) => d.date && d.date >= sourceRange.range.from && d.date <= sourceRange.range.to;
+    const latestParsed = parseDraws(text, cfg);
+    if (!latestId || !latestParsed.length) throw new Error("no recognisable draw in the response");
+    const latest = latestParsed.filter(withinRange).map((d) => Object.assign(d, { source: "nt-api-legacy" }));
+    if (latest.length) {
+      state.add(latest, "nt-api-legacy");
+      src.draws += latest.length;
+    }
     let id = latestId - 1;
     let requests = 1;
     while (requests < LEGACY_MAX_REQUESTS && state.missing.size) {
@@ -218,9 +329,10 @@ async function sourceNtLegacy(cfg, state, report) {
       const r = await fetchWithTimeout(`${cfg.api.legacy}?drawID=${id}`);
       requests++;
       if (!r.ok) break;
-      const draws = parseDraws(await r.text(), cfg).map((d) => Object.assign(d, { source: "nt-api-legacy" }));
+      const parsed = parseDraws(await r.text(), cfg);
+      if (parsed.length && parsed.every((d) => d.date && d.date < sourceRange.range.from)) break;
+      const draws = parsed.filter(withinRange).map((d) => Object.assign(d, { source: "nt-api-legacy" }));
       if (!draws.length) break;
-      if (draws.every((d) => d.date && d.date < state.range.from)) break;
       state.add(draws, "nt-api-legacy");
       src.draws += draws.length;
       report.progress(`Legacy API: ${requests} requests`);
@@ -228,7 +340,7 @@ async function sourceNtLegacy(cfg, state, report) {
     }
   } catch (e) {
     src.errors.push(describeError(e));
-    src.note = describeError(e);
+    appendSourceNote(src, describeError(e));
   }
   report.finish(src);
 }
@@ -272,10 +384,26 @@ async function collectHistory(cfg, range, existing, onProgress) {
     }
   };
 
-  await sourceNtApiV2(cfg, range, state, report);
-  if (state.missing.size) await sourceCsv("bundled-csv", "bundled-csv", cfg.data.bundled, cfg, state, report);
-  if (state.missing.size) await sourceCsv("thirdparty-csv", "thirdparty-csv", cfg.data.thirdParty && cfg.data.thirdParty.url, cfg, state, report);
-  if (state.missing.size) await sourceNtLegacy(cfg, state, report);
+  const hasSource = !!(
+    (cfg.api && (cfg.api.v2 || cfg.api.legacy || cfg.api.socrata)) ||
+    (cfg.data && (cfg.data.bundled || (cfg.data.thirdParty && cfg.data.thirdParty.url)))
+  );
+  if (!hasSource) {
+    const src = report.start("unconfigured", "Automatic history source");
+    src.status = "skipped";
+    src.note = "No verified automatic source is configured. Import a CSV/JSON file or paste results.";
+    report.finish(src);
+  } else {
+    if (cfg.api && cfg.api.v2) await sourceNtApiV2(cfg, range, state, report);
+    if (state.missing.size && cfg.api && cfg.api.socrata) await sourceSocrata(cfg, range, state, report);
+    if (state.missing.size && cfg.data && cfg.data.bundled) {
+      await sourceCsv("bundled-csv", "bundled-csv", cfg.data.bundled, cfg, state, report);
+    }
+    if (state.missing.size && cfg.data && cfg.data.thirdParty && cfg.data.thirdParty.url) {
+      await sourceCsv("thirdparty-csv", "thirdparty-csv", cfg.data.thirdParty.url, cfg, state, report);
+    }
+    if (state.missing.size && cfg.api && cfg.api.legacy) await sourceNtLegacy(cfg, state, report);
+  }
 
   return {
     draws: state.draws,

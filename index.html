@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="build" content="a90e613" />
   <title>LykkeTall — Smart Lottery Number Picker</title>
-  <link rel="stylesheet" href="styles.css?v=3524c370" />
+  <link rel="stylesheet" href="styles.css?v=cf9019d1" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%23e8336d'/><text x='50' y='64' font-size='44' text-anchor='middle' fill='white' font-family='Arial'>7</text></svg>" />
 </head>
-<body data-lottery="lotto">
+<body data-lottery="powerball">
   <a class="skip-link" href="#btn-generate">Skip to number generator</a>
 
   <header class="app-header">
@@ -23,15 +23,20 @@
       <button type="button" id="tab-picker" class="view-tab active" role="tab" aria-selected="true" aria-controls="picker-view">Picker</button>
       <button type="button" id="tab-dashboard" class="view-tab" role="tab" aria-selected="false" aria-controls="dashboard-view" tabindex="-1">Dashboard</button>
     </nav>
-    <div class="lottery-switch" role="tablist" aria-label="Lottery system">
-      <button id="switch-lotto" class="switch-btn active" role="tab" aria-selected="true">
-        <span class="dot dot-lotto"></span> Norsk Lotto
-        <small>7 of 34</small>
-      </button>
-      <button id="switch-eurojackpot" class="switch-btn" role="tab" aria-selected="false">
-        <span class="dot dot-euro"></span> Eurojackpot
-        <small>5 of 50 + 2 stars</small>
-      </button>
+    <div class="lottery-controls">
+      <label for="lottery-select">Lottery</label>
+      <select id="lottery-select" aria-label="Choose a lottery" aria-describedby="catalog-note"></select>
+      <label for="language-select">Language</label>
+      <select id="language-select" aria-label="Choose language">
+        <option value="en">English</option>
+        <option value="zh-Hans">中文（简体）</option>
+        <option value="hi">हिन्दी</option>
+        <option value="es">Español</option>
+        <option value="ar">العربية</option>
+        <option value="fr">Français</option>
+        <option value="nb">Norsk</option>
+      </select>
+      <p class="catalog-note" id="catalog-note">Curated international catalogue; not ranked by player count.</p>
     </div>
     <div class="topbar-filter" id="topbar-filter" role="status" aria-label="Total filtering from all rules" data-state="busy">
       <div class="tf-main">
@@ -516,6 +521,11 @@
           <button id="btn-generate" class="btn primary btn-lg">⟳ Generate 10 rows</button>
         </div>
       </div>
+      <section class="readiness-panel" id="readiness-panel" aria-labelledby="readiness-title">
+        <h3 id="readiness-title">Before you generate</h3>
+        <p id="readiness-warning" class="readiness-warning" hidden></p>
+        <ul id="readiness-items" class="readiness-items"></ul>
+      </section>
       <div class="export-row btn-row">
         <button id="btn-copy" class="btn small" disabled>Copy all</button>
         <button id="btn-csv" class="btn small" disabled>Download CSV</button>
@@ -621,7 +631,7 @@
         <div class="summary-stats" id="summary-stats"></div>
         <div class="summary-cost">
           <span id="summary-cost"></span>
-          <label class="price-input" for="row-price">kr / row
+          <label class="price-input" for="row-price">Price / row
             <input type="number" id="row-price" min="0" step="0.5" value="6" inputmode="decimal" />
           </label>
         </div>
@@ -729,10 +739,10 @@
   </div>
 
   <script src="js/lotteries.js?v=296196c0"></script>
-  <script src="js/util.js?v=c24053fd"></script>
+  <script src="js/util.js?v=cf3ba56a"></script>
   <script src="js/history.js?v=dff7aecd"></script>
   <script src="js/crawler.js?v=320e4439"></script>
   <script src="js/generator.js?v=1393219f"></script>
-  <script src="js/app.js?v=71f5db11"></script>
+  <script src="js/app.js?v=111b7a5d"></script>
 </body>
 </html>

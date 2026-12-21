@@ -314,7 +314,8 @@ function generateTickets(count, cfg, criteria, historyIndex, weights, seedRows) 
 
   const sampleRow = makeRowSampler(cfg, criteria, weights);
   const starPool = [];
-  for (let n = 1; n <= cfg.starMax; n++) starPool.push(n);
+  const starMin = cfg.starMin === undefined ? 1 : cfg.starMin;
+  for (let n = starMin; n <= cfg.starMax; n++) starPool.push(n);
 
   const tickets = [];
   let diagnosis = null;

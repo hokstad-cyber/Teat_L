@@ -13,39 +13,54 @@ const DATE_PATTERNS = [
 ];
 
 function parseDateFromText(text) {
+  const input = String(text);
   // Compact yyyymmdd (e.g. "20240316"), as returned by the unofficial
   // Norsk Tipping API. Only when the whole token is the date, so eight
   // arbitrary digits in free text aren't misread.
-  const compact = String(text).match(/^\s*(\d{4})(\d{2})(\d{2})\s*$/);
+  const compact = input.match(/^\s*(\d{4})(\d{2})(\d{2})\s*$/);
   if (compact) {
     const y = parseInt(compact[1], 10);
     const m = parseInt(compact[2], 10);
     const d = parseInt(compact[3], 10);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      const dt = new Date(y, m - 1, d);
-      if (!isNaN(dt.getTime())) return { date: dt, matched: compact[0] };
-    }
+    const dt = dateFromParts(y, m, d);
+    if (dt) return { date: dt, matched: compact[0] };
   }
   for (const p of DATE_PATTERNS) {
-    const m = text.match(p.re);
+    const m = input.match(p.re);
     if (!m) continue;
     const parts = {};
     p.order.forEach((k, i) => (parts[k] = parseInt(m[i + 1], 10)));
-    if (parts.m < 1 || parts.m > 12 || parts.d < 1 || parts.d > 31) continue;
-    const dt = new Date(parts.y, parts.m - 1, parts.d);
-    if (!isNaN(dt.getTime())) return { date: dt, matched: m[0] };
+    const dt = dateFromParts(parts.y, parts.m, parts.d);
+    if (dt) return { date: dt, matched: m[0] };
   }
   return null;
+}
+
+function dateFromParts(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) ||
+      month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(0, 0, 0, 0);
+  if (isNaN(date.getTime()) || date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+
+function hasDatePattern(text) {
+  const input = String(text);
+  return /^\s*\d{8}\s*$/.test(input) || DATE_PATTERNS.some((p) => p.re.test(input));
 }
 
 /**
  * Parse one line of free text / CSV into a draw for the given lottery config.
  * Strategy: strip the date (so its digits aren't mistaken for balls), then
  * collect integers in range. First mainPick numbers are main numbers, the
- * next starPick numbers (within star range) are star numbers.
+ * next starPick numbers (within the secondary range) are star numbers.
  */
 function parseDrawLine(line, cfg) {
   const found = parseDateFromText(line);
+  if (!found && hasDatePattern(line)) return null;
   let rest = line;
   if (found) rest = line.replace(found.matched, " ");
   // Drop 4-digit years and anything attached to currency-ish tokens.
@@ -59,7 +74,7 @@ function parseDrawLine(line, cfg) {
     if (mains.length < cfg.mainPick) {
       if (n >= 1 && n <= cfg.mainMax) mains.push(n);
     } else if (cfg.starPick > 0 && stars.length < cfg.starPick) {
-      if (n >= 1 && n <= cfg.starMax) stars.push(n);
+      if (n >= (cfg.starMin === undefined ? 1 : cfg.starMin) && n <= cfg.starMax) stars.push(n);
     } else {
       break;
     }
@@ -112,43 +127,54 @@ function parseDrawsJson(text, cfg) {
     let stars = [];
     if (cfg.starPick > 0) {
       stars =
-        pickNumberArray(item, ["stars", "starNumbers", "euroNumbers", "bonusNumbers", "extraNumbers"], cfg.starPick, cfg.starMax) || [];
+        pickNumberArray(item, ["stars", "starNumbers", "euroNumbers", "bonusNumbers", "extraNumbers"], cfg.starPick, cfg.starMax, cfg.starMin === undefined ? 1 : cfg.starMin) || [];
     }
     let date = null;
+    let invalidDate = false;
     for (const key of ["date", "drawDate", "draw_date", "drawingDate"]) {
       if (item[key]) {
         // Lottoland encodes the date as { day, month, year }.
         if (typeof item[key] === "object" && item[key].year) {
           const o = item[key];
-          const dt = new Date(parseInt(o.year, 10), parseInt(o.month, 10) - 1, parseInt(o.day, 10));
+          const dt = dateFromParts(parseInt(o.year, 10), parseInt(o.month, 10), parseInt(o.day, 10));
+          if (dt) {
+            date = dt;
+            break;
+          }
+          invalidDate = true;
+          break;
+        }
+        const rawDate = String(item[key]);
+        const found = parseDateFromText(rawDate);
+        if (found) {
+          date = found.date;
+          break;
+        }
+        if (hasDatePattern(rawDate)) {
+          invalidDate = true;
+          break;
+        } else {
+          const dt = new Date(item[key]);
           if (!isNaN(dt.getTime())) {
             date = dt;
             break;
           }
         }
-        const found = parseDateFromText(String(item[key]));
-        if (found) {
-          date = found.date;
-          break;
-        }
-        const dt = new Date(item[key]);
-        if (!isNaN(dt.getTime())) {
-          date = dt;
-          break;
-        }
       }
     }
+    if (invalidDate) continue;
     draws.push({ date, mains: mains.sort((a, b) => a - b), stars: stars.sort((a, b) => a - b) });
   }
   return draws;
 }
 
-function pickNumberArray(obj, keys, count, max) {
+function pickNumberArray(obj, keys, count, max, min) {
+  const lower = min || 1;
   for (const key of keys) {
     const v = obj[key];
     if (Array.isArray(v) && v.length >= count) {
       const nums = v.slice(0, count).map((x) => parseInt(x, 10));
-      if (nums.every((n) => Number.isInteger(n) && n >= 1 && n <= max) && new Set(nums).size === count) {
+      if (nums.every((n) => Number.isInteger(n) && n >= lower && n <= max) && new Set(nums).size === count) {
         return nums;
       }
     }
@@ -316,10 +342,12 @@ function parseIsoDate(s) {
  */
 function expectedDrawsInWeek(cfg, weekStart, rangeFrom, rangeTo) {
   const launch = parseIsoDate(cfg.launch);
+  const historyFrom = parseIsoDate(cfg.automaticHistoryFrom);
   let count = 0;
   for (let i = 0; i < 7; i++) {
     const day = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
     if (launch && day < launch) continue;
+    if (historyFrom && day < historyFrom) continue;
     if (rangeFrom && day < rangeFrom) continue;
     if (rangeTo && day > rangeTo) continue;
     let rule = null;
@@ -337,7 +365,7 @@ function expectedDrawsInWeek(cfg, weekStart, rangeFrom, rangeTo) {
  * Week-by-week coverage of `draws` between `from` and `to` (inclusive).
  * `usedKeys` is a Set of "yyyy-mm-dd" dates that the generator actually uses.
  * Returns { years: [{ year, weeks: [{ week, start, expected, fetched, used, sources, status }] }], totals }.
- * status: "future" | "before-launch" | "complete" | "partial" | "missing" | "pending" (current week)
+ * status: "future" | "before-launch" | "unavailable" | "complete" | "partial" | "missing" | "pending" (current week)
  */
 function coverageByWeek(draws, cfg, from, to, usedKeys, now) {
   const today = now || new Date();
@@ -356,7 +384,7 @@ function coverageByWeek(draws, cfg, from, to, usedKeys, now) {
   const startWeek = isoWeekOf(from);
   const endWeek = isoWeekOf(to);
   const years = [];
-  const totals = { weeks: 0, complete: 0, partial: 0, missing: 0, future: 0, beforeLaunch: 0, fetchedDraws: 0, usedDraws: 0, usedWeeks: 0, bySource: {} };
+  const totals = { weeks: 0, complete: 0, partial: 0, missing: 0, future: 0, beforeLaunch: 0, unavailable: 0, fetchedDraws: 0, usedDraws: 0, usedWeeks: 0, bySource: {} };
   for (let y = startWeek.year; y <= endWeek.year; y++) {
     const weeks = [];
     const last = isoWeeksInYear(y);
@@ -371,8 +399,12 @@ function coverageByWeek(draws, cfg, from, to, usedKeys, now) {
       // its draw day has actually passed.
       const expectedSoFar = expectedDrawsInWeek(cfg, start, from, weekEnd >= today ? today : null);
       const expected = expectedDrawsInWeek(cfg, start, from, null);
+      const historyFrom = parseIsoDate(cfg.automaticHistoryFrom);
+      const requestedEnd = to && to < weekEnd ? to : weekEnd;
+      const unavailable = historyFrom && requestedEnd < historyFrom;
       let status;
       if (start > today) status = "future";
+      else if (unavailable) status = "unavailable";
       else if (expected === 0) status = "before-launch";
       else if (entry.fetched >= expected) status = "complete";
       else if (weekEnd >= today && entry.fetched >= expectedSoFar) status = "pending";
@@ -385,6 +417,7 @@ function coverageByWeek(draws, cfg, from, to, usedKeys, now) {
       else if (status === "partial") totals.partial++;
       else if (status === "missing") totals.missing++;
       else if (status === "future" || status === "pending") totals.future++;
+      else if (status === "unavailable") totals.unavailable++;
       else totals.beforeLaunch++;
       totals.fetchedDraws += entry.fetched;
       totals.usedDraws += entry.used;
@@ -500,7 +533,7 @@ function parseHeaderCsv(text, cfg, source) {
     let bonus = [];
     if (cfg.starPick) {
       stars = nums(iStars !== undefined ? cols[iStars] : iBonus >= 0 ? cols[iBonus] : "").slice(0, cfg.starPick);
-      if (stars.length !== cfg.starPick || stars.some((n) => n < 1 || n > cfg.starMax)) stars = [];
+      if (stars.length !== cfg.starPick || stars.some((n) => n < (cfg.starMin === undefined ? 1 : cfg.starMin) || n > cfg.starMax)) stars = [];
     } else if (iBonus >= 0) {
       bonus = nums(cols[iBonus]);
     }
@@ -548,8 +581,10 @@ function drawsExpectedBetween(cfg, after, until) {
   if (!after || !until || until <= after) return 0;
   let count = 0;
   const launch = parseIsoDate(cfg.launch);
+  const historyFrom = parseIsoDate(cfg.automaticHistoryFrom);
   for (let d = new Date(after.getFullYear(), after.getMonth(), after.getDate() + 1); d <= until; d.setDate(d.getDate() + 1)) {
     if (launch && d < launch) continue;
+    if (historyFrom && d < historyFrom) continue;
     let rule = null;
     for (const s of cfg.schedule || []) {
       const from = parseIsoDate(s.from);
